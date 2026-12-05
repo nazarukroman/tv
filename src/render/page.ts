@@ -136,22 +136,28 @@ export function renderDayPage(input: DayPageInput): string {
 <body data-day="${input.day}">
 <header class="top"><div class="shell top-inner">
 <a class="brand" href="/" aria-label="Эфир — телепрограмма"><span class="signal" aria-hidden="true"></span>эфир.</a>
-<span class="top-section">Телепрограмма</span>
-<button id="favourites" class="control enhancements" type="button" aria-pressed="false" disabled>☆ Избранное</button>
-<div class="search-box enhancements"><input id="q" type="search" maxlength="100" disabled placeholder="Поиск передачи" aria-label="Поиск передачи" autocomplete="off" enterkeyhint="search"><kbd aria-hidden="true">/</kbd></div>
-<select id="theme" class="control enhancements" aria-label="Тема оформления" disabled>
-<option value="system">Системная тема</option><option value="light">Светлая тема</option><option value="dark">Тёмная тема</option>
-</select>
+<div class="search-box enhancements"><input id="q" type="search" maxlength="100" disabled placeholder="Поиск" aria-label="Поиск передачи" autocomplete="off" enterkeyhint="search"><kbd aria-hidden="true">/</kbd></div>
+<button id="favourites" class="control enhancements" type="button" aria-label="Избранное" aria-pressed="false" title="Избранное" disabled><span class="favourites-icon" aria-hidden="true">☆</span><span class="favourites-label">Избранное</span></button>
+<details id="theme-picker" class="theme-picker enhancements">
+<summary aria-label="Тема оформления" title="Тема оформления">
+<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+<path d="M15.7 14.6a6.4 6.4 0 0 1-7.8-7.7 7 7 0 1 0 7.8 7.7Z"/>
+<path d="M11.9 7.3a4.1 4.1 0 0 1 4.8 4.5m-4.6-7.9V2.5m5.5 3.4 1.1-1.1m.8 5.8H21"/>
+</svg></summary>
+<div class="theme-options" role="group" aria-label="Тема оформления">
+<button type="button" value="system" aria-pressed="true" disabled>Системная тема</button>
+<button type="button" value="light" aria-pressed="false" disabled>Светлая тема</button>
+<button type="button" value="dark" aria-pressed="false" disabled>Тёмная тема</button>
+</div></details>
 </div></header>
 <main class="shell">
-${banner}<div class="page-head"><h1 id="page-title" tabindex="-1">Телепрограмма</h1><span id="clock" class="meta">Москва · МСК</span></div>
+${banner}<div class="page-head"><h1 id="page-title" tabindex="-1">Телепрограмма</h1><span id="clock" class="meta">МСК</span></div>
 <section class="feature enhancements" aria-labelledby="feature-title">
-<div class="feature-copy">
 <div class="feature-top"><span id="feature-badge" class="badge">Эфир</span><span id="feature-channel"></span></div>
 <h2 id="feature-title">Телепрограмма на ${date}</h2>
-<div class="feature-footer"><time id="feature-time">${EVENING} МСК</time><progress id="feature-progress" max="100" hidden></progress><span id="feature-left"></span></div>
-<a id="feature-link" href="#guide" hidden>Программа канала <span aria-hidden="true">→</span></a>
-</div><div class="feature-art" aria-hidden="true"></div>
+<div class="feature-bottom"><div class="feature-footer"><time id="feature-time">${EVENING} МСК</time><progress id="feature-progress" max="100" hidden></progress><span id="feature-left"></span></div>
+<a id="feature-link" href="#guide" aria-label="Программа канала на весь день" hidden>Весь день <span aria-hidden="true">→</span></a>
+</div>
 </section>
 <div class="schedule-bar">
 <div id="detail-nav" class="detail-nav" hidden>

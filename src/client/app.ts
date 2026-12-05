@@ -13,7 +13,7 @@ function start(guide: HTMLElement, day: string): void {
   const nowButton = document.querySelector<HTMLButtonElement>('#now')!;
   const eveningButton = document.querySelector<HTMLButtonElement>('#evening')!;
   const favouritesButton = document.querySelector<HTMLButtonElement>('#favourites')!;
-  const theme = document.querySelector<HTMLSelectElement>('#theme')!;
+  const theme = document.querySelector<HTMLDetailsElement>('#theme-picker');
   const back = document.querySelector<HTMLAnchorElement>('#back')!;
   const detailNav = document.querySelector<HTMLElement>('#detail-nav')!;
   const detailName = document.querySelector<HTMLElement>('#detail-name')!;
@@ -126,7 +126,7 @@ function start(guide: HTMLElement, day: string): void {
     const onlyFavourites = url.searchParams.get('view') === 'favourites';
     const countValue = onlyFavourites ? favourites.length : channels.length;
 
-    clock.textContent = `Москва · ${mskClock(now)} МСК`;
+    clock.textContent = `${mskClock(now)} МСК`;
     title.textContent = detail?.name ?? 'Телепрограмма';
     sliceTitle.textContent =
       detail === undefined ? (live ? 'Сейчас в эфире' : `Эфир в ${displayTime}`) : 'Программа на день';
@@ -244,7 +244,9 @@ function start(guide: HTMLElement, day: string): void {
     }
   }
 
-  attachTheme(theme);
+  if (theme !== null) {
+    attachTheme(theme);
+  }
   attachSearch({
     input: search,
     panel: document.querySelector<HTMLElement>('#found')!,

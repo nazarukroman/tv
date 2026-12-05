@@ -148,9 +148,10 @@ describe('renderDayPage', () => {
   test('renders a system theme option first and includes both manual overrides', () => {
     const html = page([]);
     expect(html).toContain('<meta name="color-scheme" content="light dark">');
-    expect(html).toContain(
-      '<option value="system">Системная тема</option><option value="light">Светлая тема</option><option value="dark">Тёмная тема</option>',
-    );
+    expect(html).toContain('<button type="button" value="system" aria-pressed="true" disabled>Системная тема</button>');
+    expect(html).toContain('<summary aria-label="Тема оформления"');
+    expect(html).toContain('value="light" aria-pressed="false" disabled>Светлая тема</button>');
+    expect(html).toContain('value="dark" aria-pressed="false" disabled>Тёмная тема</button>');
   });
 
   test('gives every column a star, and starts them all unpressed', () => {

@@ -133,11 +133,13 @@ export function attachSearch(view: SearchView): void {
       if (hits === undefined) {
         throw new Error('search returned an unexpected shape');
       }
-      renderHits(view, hits);
-    } catch (error) {
+      if (!controller.signal.aborted) {
+        renderHits(view, hits);
+      }
+    } catch {
       // A cancelled request is the normal case, not a failure: the visitor
       // typed another character and its reply is already on the way.
-      if (error instanceof DOMException && error.name === 'AbortError') {
+      if (controller.signal.aborted) {
         return;
       }
       message(view, 'Не удалось выполнить поиск. Проверьте соединение.');

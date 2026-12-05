@@ -1,577 +1,424 @@
-import {
-  extendedWindow,
-  liveIndex,
-  progressPercent,
-  remainingLabel,
-  windowAnchor,
-  WINDOW_SIZE,
-  type Span,
-} from '../lib/schedule.ts';
-import { mskClock, mskDay, mskDayStartUtc } from '../lib/time.ts';
-import { el, setFlag } from './dom.ts';
+import { durationLabel, plural } from '../lib/labels.ts';
+import { EVENING, progressPercent, remainingLabel, scheduleSlice } from '../lib/schedule.ts';
+import { isClock, mskClock, mskDay, mskTimeOnDay } from '../lib/time.ts';
+import { setFlag } from './dom.ts';
 import { favouritesFirst, toggleFavourite } from './favourites.ts';
 import { attachSearch } from './search.ts';
 import { currentFavourites, writeFavourites } from './storage.ts';
+import { attachTheme } from './theme.ts';
 
-/**
- * Everything that is not needed before first paint.
- *
- * Loaded as a module, which is what makes it deferred — `defer` on an inline
- * script is ignored by the HTML parser, and the previous version of this page
- * paid for that: the client script ran ahead of the first pixel.
- *
- * The shape of the work is the same throughout. The server rendered every row
- * of every channel and cannot know what time it is, because one document is
- * cached and served to everyone. So this file answers exactly the questions
- * that depend on the clock and on this visitor — what is on air, which five
- * rows are worth showing, which channels they starred — and answers them by
- * setting attributes the stylesheet is already waiting for, or by moving a
- * column. It never rebuilds the guide.
- */
+function start(guide: HTMLElement, day: string): void {
+  const search = document.querySelector<HTMLInputElement>('#q')!;
+  const time = document.querySelector<HTMLInputElement>('#at')!;
+  const nowButton = document.querySelector<HTMLButtonElement>('#now')!;
+  const eveningButton = document.querySelector<HTMLButtonElement>('#evening')!;
+  const favouritesButton = document.querySelector<HTMLButtonElement>('#favourites')!;
+  const theme = document.querySelector<HTMLSelectElement>('#theme')!;
+  const back = document.querySelector<HTMLAnchorElement>('#back')!;
+  const detailNav = document.querySelector<HTMLElement>('#detail-nav')!;
+  const detailName = document.querySelector<HTMLElement>('#detail-name')!;
+  const title = document.querySelector<HTMLElement>('#page-title')!;
+  const clock = document.querySelector<HTMLElement>('#clock')!;
+  const sliceTitle = document.querySelector<HTMLElement>('#slice-title')!;
+  const sliceMeta = document.querySelector<HTMLElement>('#slice-meta')!;
+  const count = document.querySelector<HTMLElement>('#channel-count')!;
+  const noFavourites = document.querySelector<HTMLElement>('#no-favourites')!;
+  const legend = document.querySelector<HTMLElement>('#legend-time')!;
+  const dates = [...document.querySelectorAll<HTMLAnchorElement>('.days a')];
+  const featureTitle = document.querySelector<HTMLElement>('#feature-title')!;
+  const featureChannel = document.querySelector<HTMLElement>('#feature-channel')!;
+  const featureBadge = document.querySelector<HTMLElement>('#feature-badge')!;
+  const featureTime = document.querySelector<HTMLElement>('#feature-time')!;
+  const featureLeft = document.querySelector<HTMLElement>('#feature-left')!;
+  const featureProgress = document.querySelector<HTMLProgressElement>('#feature-progress')!;
+  const featureLink = document.querySelector<HTMLAnchorElement>('#feature-link')!;
+  const dateLabel = dates.find((date) => date.dataset.day === day)?.lastChild?.textContent ?? day;
+  const rootPath = (date: string): string => (date === mskDay(Date.now() / 1000) ? '/' : `/day/${date}`);
 
-interface Column {
-  readonly slug: string;
-  readonly name: string;
-  readonly hue: string;
-  readonly root: HTMLElement;
-  readonly rows: readonly HTMLElement[];
-  /** Every row: this day's, and the first few of the next one after them. */
-  readonly spans: readonly Span[];
-  /** The unfold checkbox. Owned by CSS; this file only ever ticks it. */
-  readonly unfold: HTMLInputElement | undefined;
-  /** The «Ещё» button, which widens the window rather than unfolding it. */
-  readonly next: HTMLButtonElement | undefined;
-  readonly star: HTMLButtonElement | undefined;
-  /** One per column, moved between rows rather than created and destroyed. */
-  meter: HTMLElement | undefined;
-  /** Rows asked for beyond the window's own size, five at a time. */
-  extra: number;
-}
+  interface Slot {
+    readonly row: HTMLLIElement;
+    readonly startUtc: number;
+    readonly stopUtc: number;
+    readonly link: HTMLAnchorElement;
+    readonly caption: HTMLElement;
+    readonly tail: boolean;
+  }
 
-function readColumns(guide: HTMLElement): readonly Column[] {
-  return [...guide.querySelectorAll<HTMLElement>('.col')].map((root) => {
-    const rows = [...root.querySelectorAll<HTMLElement>('.p')];
-    const spans = rows.map((row) => {
-      const startUtc = Number(row.dataset.s);
-      return { startUtc, stopUtc: startUtc + Number(row.dataset.d) * 60 };
+  const channels = [...guide.querySelectorAll<HTMLElement>('[data-ch]')].map((root) => {
+    const slug = root.dataset.ch!;
+    const link = root.querySelector<HTMLAnchorElement>('.col-name a')!;
+    const slots = [...root.querySelectorAll<HTMLLIElement>('.p')].map((row): Slot => {
+      const startUtc = Number(row.id.slice(slug.length + 1));
+      return {
+        row,
+        startUtc,
+        stopUtc: startUtc + Number(row.dataset.d),
+        link: row.children[1] as HTMLAnchorElement,
+        caption: row.children[2] as HTMLElement,
+        tail: row.hasAttribute('data-tail'),
+      };
     });
-
     return {
-      slug: root.dataset.ch ?? '',
-      name: root.querySelector('.col-name')?.textContent ?? '',
-      hue: root.style.getPropertyValue('--h'),
       root,
-      rows,
-      spans,
-      unfold: root.querySelector<HTMLInputElement>('.unfold') ?? undefined,
-      next: root.querySelector<HTMLButtonElement>('.next') ?? undefined,
-      star: root.querySelector<HTMLButtonElement>('.star') ?? undefined,
-      meter: undefined,
-      extra: 0,
+      slug,
+      link,
+      name: link.querySelector('.channel-name')!.textContent!,
+      star: root.querySelector<HTMLButtonElement>('.star')!,
+      slots,
+      current: slots.find((slot) => slot.row.hasAttribute('data-on')),
+      next: slots.find((slot) => slot.row.hasAttribute('data-next')),
     };
   });
-}
 
-function buildMeter(): HTMLElement {
-  const meter = el('div', 'meter');
-  meter.append(el('span'));
-  return meter;
-}
+  const channelBySlug = new Map(channels.map((channel) => [channel.slug, channel]));
+  let favourites = currentFavourites();
+  let ordered = favouritesFirst(channels, favourites);
+  let detail: (typeof channels)[number] | undefined;
+  let selected: Slot | undefined;
 
-function setMeter(meter: HTMLElement, span: Span, now: number): void {
-  (meter.firstElementChild as HTMLElement).style.width = `${progressPercent(span, now)}%`;
-}
-
-/**
- * Brings one column up to date with the clock.
- *
- * Flags are written only where they differ, so a minute in which nothing
- * crosses a boundary invalidates no style and triggers no layout. The window
- * is recomputed every time rather than pinned at load: it should follow the
- * programme that is on air, and it only actually moves when that programme
- * changes.
- *
- * On a day that is not today this recomputes to exactly what the server
- * already rendered — same function, same prime-time anchor — so it writes
- * nothing and the page does not move.
- *
- * Whether a column is *currently* folded is not this function's business: that
- * is the unfold checkbox, and CSS reads it directly. All that happens here is
- * that the five rows worth showing keep pointing at the right place.
- */
-function updateColumn(column: Column, now: number, primeFromUtc: number, today: boolean): void {
-  const live = today ? liveIndex(column.spans, now) : -1;
-  const folded = column.root.hasAttribute('data-window');
-  const window = folded
-    ? extendedWindow(column.spans, windowAnchor(column.spans, today ? now : undefined, primeFromUtc), column.extra)
-    : undefined;
-
-  // A folded column with no window is the server and the browser disagreeing,
-  // which they should not: both fold the same rounded spans with the same
-  // constant. If it ever happens, showing the whole column is the harmless way
-  // to be wrong — the fold rule keys on the attribute, so the other reading
-  // would leave a heading with nothing under it.
-  const near = (index: number): boolean =>
-    folded && (window === undefined || (index >= window.from && index < window.to));
-
-  // Nothing after the window means «Ещё» has nothing to offer — the next day's
-  // rows are in this list too, so this really is the end of what the column
-  // holds. Everything left is *above* the anchor, and that is the checkbox's
-  // job, which is why the two controls are not interchangeable.
-  setFlag(column.root, 'data-end', window !== undefined && window.to >= column.spans.length);
-
-  for (let index = 0; index < column.rows.length; index += 1) {
-    const row = column.rows[index]!;
-    setFlag(row, 'data-live', index === live);
-    // Only today has a past. Dimming every row of a day that is over says
-    // nothing and just makes the page harder to read.
-    setFlag(row, 'data-past', today && column.spans[index]!.stopUtc <= now);
-    setFlag(row, 'data-near', near(index));
+  function reorder(): void {
+    ordered = favouritesFirst(channels, favourites);
+    for (const channel of ordered) {
+      const starred = favourites.includes(channel.slug);
+      channel.star.textContent = starred ? '★' : '☆';
+      channel.star.setAttribute('aria-pressed', String(starred));
+      channel.star.setAttribute('aria-label', `${channel.name} — ${starred ? 'убрать из избранного' : 'в избранное'}`);
+    }
+    guide.replaceChildren(...ordered.map((channel) => channel.root));
   }
 
-  if (live === -1) {
-    column.meter?.remove();
-    return;
+  function readSelection(): void {
+    const hash = location.hash.slice(1);
+    const match = /^(.*)-(\d+)$/.exec(hash);
+    detail = channelBySlug.get(match?.[1] ?? hash);
+    selected = detail?.slots.find((slot) => slot.row.id === hash && !slot.tail);
   }
-  column.meter ??= buildMeter();
-  setMeter(column.meter, column.spans[live]!, now);
-  if (column.meter.parentElement !== column.rows[live]) {
-    column.rows[live]!.append(column.meter);
-  }
-}
 
-interface LiveNow {
-  readonly column: Column;
-  readonly live: number;
-}
+  function updateFeature(at: number, live: boolean, onlyFavourites: boolean): void {
+    const channel = ordered.find(
+      (item) => item.current !== undefined && (!onlyFavourites || favourites.includes(item.slug)),
+    );
+    const slot = channel?.current;
 
-/**
- * Stands in for "nothing is on air" in the strip's comparison key.
- *
- * A real key is a list of `slug:index` pairs, so it can never collide with
- * this — and an empty string could not be used, because that is also the key
- * the first run starts from.
- */
-const EMPTY_STRIP = '-';
-
-/**
- * What is on air, across every channel, starred ones first.
- *
- * Every channel, because every channel is on the page — a strip that covered
- * only favourites would go blank for a visitor who has starred nothing, which
- * is now an ordinary state rather than an impossible one. Starred first,
- * because that is what a star means everywhere else on this page.
- */
-function liveNow(columns: readonly Column[], favourites: readonly string[], now: number): readonly LiveNow[] {
-  const entries: LiveNow[] = [];
-  for (const column of favouritesFirst(columns, favourites)) {
-    const live = liveIndex(column.spans, now);
-    if (live !== -1) {
-      entries.push({ column, live });
+    featureBadge.textContent = slot === undefined ? 'Эфир' : live ? '● В эфире' : 'По расписанию';
+    featureTitle.textContent = slot?.link.textContent ?? 'Нет передачи в это время';
+    featureChannel.textContent = channel?.name ?? '';
+    featureTime.textContent =
+      slot === undefined ? `${mskClock(at)} МСК` : `${mskClock(slot.startUtc)} — ${mskClock(slot.stopUtc)}`;
+    featureProgress.hidden = slot === undefined || !live;
+    featureLeft.textContent = slot === undefined || !live ? '' : remainingLabel(slot, at);
+    featureLink.hidden = slot === undefined;
+    if (slot !== undefined) {
+      featureProgress.value = progressPercent(slot, at);
+      featureLink.href = `#${channel!.slug}`;
     }
   }
-  return entries;
-}
 
-function buildCard(entry: LiveNow, now: number, onOpen: (entry: LiveNow) => void): HTMLElement {
-  const { column, live } = entry;
-  const card = el('button', 'card');
-  card.type = 'button';
-  card.style.setProperty('--h', column.hue);
+  function refresh(): void {
+    const url = new URL(location.href);
+    const now = Math.floor(Date.now() / 1000);
+    const today = mskDay(now);
+    const chosen = url.searchParams.get('at');
+    const live = chosen === null && day === today && selected === undefined;
+    const displayTime =
+      selected !== undefined ? mskClock(selected.startUtc) : isClock(chosen) ? chosen : live ? mskClock(now) : EVENING;
+    const at = live ? now : (selected?.startUtc ?? mskTimeOnDay(day, displayTime));
+    const onlyFavourites = url.searchParams.get('view') === 'favourites';
+    const countValue = onlyFavourites ? favourites.length : channels.length;
 
-  const meter = buildMeter();
-  setMeter(meter, column.spans[live]!, now);
+    clock.textContent = `Москва · ${mskClock(now)} МСК`;
+    title.textContent = detail?.name ?? 'Телепрограмма';
+    sliceTitle.textContent =
+      detail === undefined ? (live ? 'Сейчас в эфире' : `Эфир в ${displayTime}`) : 'Программа на день';
+    sliceMeta.textContent = `${dateLabel} · ${displayTime} МСК`;
+    legend.textContent = live ? `Сейчас · ${displayTime}` : `В эфире в ${displayTime}`;
+    count.textContent = `${countValue} ${plural(countValue, 'канал', 'канала', 'каналов')}`;
+    count.hidden = detail !== undefined;
+    noFavourites.hidden = !onlyFavourites || countValue !== 0 || detail !== undefined;
+    detailNav.hidden = detail === undefined;
+    detailName.textContent = detail?.name ?? '';
+    setFlag(document.body, 'data-detail', detail !== undefined);
 
-  card.append(
-    el('b', undefined, column.name),
-    el('em', undefined, column.rows[live]?.querySelector('b')?.textContent ?? ''),
-    meter,
-    el('i', undefined, remainingLabel(column.spans[live]!, now)),
-  );
-  card.addEventListener('click', () => onOpen(entry));
-  return card;
-}
-
-/**
- * The "on air now" strip, rebuilt only when the set of programmes changes.
- *
- * A minute-by-minute rebuild would be simpler and would also throw away focus
- * every sixty seconds, so between boundaries the cards are updated in place
- * and the nodes stay exactly where they were. Returns the key describing what
- * is currently shown, for the next call to compare against.
- *
- * An empty set fills the strip rather than removing it. The stylesheet reserves
- * its height before first paint precisely so that filling it shifts nothing —
- * hiding it afterwards spends that reservation in the opposite direction, and
- * `[hidden]` beats the rule that made the room, so the whole guide jumped up
- * 148 px. A sentence in the box costs nothing and moves nothing.
- */
-function updateStrip(
-  track: Element,
-  entries: readonly LiveNow[],
-  now: number,
-  previousKey: string,
-  onOpen: (entry: LiveNow) => void,
-): string {
-  const key = entries.map((entry) => `${entry.column.slug}:${entry.live}`).join(',');
-
-  if (entries.length === 0) {
-    if (previousKey !== EMPTY_STRIP) {
-      track.replaceChildren(el('p', 'live-none', 'Сейчас ничего не идёт'));
+    nowButton.disabled = !dates.some((date) => date.dataset.day === today);
+    nowButton.setAttribute('aria-pressed', String(live));
+    eveningButton.setAttribute('aria-pressed', String(!live && displayTime === EVENING));
+    favouritesButton.setAttribute('aria-pressed', String(onlyFavourites));
+    if (document.activeElement !== time) {
+      time.value = displayTime;
     }
-    return EMPTY_STRIP;
+    for (const date of dates) {
+      const next = new URL(date.dataset.day === today ? '/' : `/day/${date.dataset.day}`, location.origin);
+      if (isClock(chosen) || selected !== undefined) {
+        next.searchParams.set('at', displayTime);
+      }
+      if (onlyFavourites) {
+        next.searchParams.set('view', 'favourites');
+      }
+      if (detail !== undefined) {
+        next.hash = detail.slug;
+      }
+      if (date.href !== next.href) {
+        date.href = next.href;
+      }
+    }
+
+    for (const channel of channels) {
+      const { current, next } = scheduleSlice(channel.slots, at);
+      const on = (detail === channel ? selected : undefined) ?? channel.slots[current];
+      const upcoming = channel.slots[next];
+      const previous = channel.current;
+      if (previous !== on || channel.next !== upcoming) {
+        previous?.row.removeAttribute('data-on');
+        previous?.link.removeAttribute('href');
+        if (previous !== undefined) {
+          previous.caption.textContent = durationLabel(previous.stopUtc - previous.startUtc);
+        }
+        channel.next?.row.removeAttribute('data-next');
+        channel.next?.link.removeAttribute('href');
+        on?.row.setAttribute('data-on', '');
+        if (on !== undefined) {
+          on.link.href = `#${on.row.id}`;
+        }
+        upcoming?.row.setAttribute('data-next', '');
+        if (upcoming !== undefined) {
+          upcoming.link.href = `${upcoming.tail ? rootPath(mskDay(upcoming.startUtc)) : ''}#${upcoming.row.id}`;
+        }
+        channel.current = on;
+        channel.next = upcoming;
+      }
+      if (on !== undefined) {
+        const label = live && detail === undefined ? remainingLabel(on, at) : durationLabel(on.stopUtc - on.startUtc);
+        if (on.caption.textContent !== label) {
+          on.caption.textContent = label;
+        }
+      }
+      setFlag(channel.root, 'data-gap', on === undefined);
+      channel.root.hidden =
+        detail === undefined ? onlyFavourites && !favourites.includes(channel.slug) : detail !== channel;
+    }
+    if (detail === undefined) {
+      updateFeature(at, live, onlyFavourites);
+    }
   }
 
-  if (key !== previousKey) {
-    track.replaceChildren(...entries.map((entry) => buildCard(entry, now, onOpen)));
-    return key;
+  function scrollToSelection(): void {
+    const slot = selected ?? detail?.current ?? detail?.next;
+    if (slot !== undefined && !slot.tail) {
+      slot.row.scrollIntoView({ block: 'center' });
+    } else {
+      window.scrollTo(0, 0);
+    }
   }
 
-  entries.forEach((entry, index) => {
-    const card = track.children[index];
-    const meter = card?.querySelector<HTMLElement>('.meter');
-    const label = card?.querySelector('i');
-    if (meter != null) {
-      setMeter(meter, entry.column.spans[entry.live]!, now);
+  function updateRoute(): void {
+    readSelection();
+    const query = detail === undefined ? (new URL(location.href).searchParams.get('q') ?? '') : '';
+    if (search.value !== query || (query !== '' && document.querySelector('#found')?.hasAttribute('hidden'))) {
+      search.value = query;
+      search.dispatchEvent(new Event('input'));
     }
-    if (label != null) {
-      label.textContent = remainingLabel(entry.column.spans[entry.live]!, now);
+    refresh();
+  }
+
+  function setTime(chosen: string | null): void {
+    const url = new URL(location.href);
+    if (chosen === null) {
+      url.searchParams.delete('at');
+      if (rootPath(day) !== '/') {
+        url.pathname = '/';
+      }
+    } else {
+      url.searchParams.set('at', chosen);
+    }
+    url.searchParams.delete('q');
+    url.hash = detail?.slug ?? '';
+    if (url.pathname !== location.pathname) {
+      location.assign(url);
+      return;
+    }
+    history.replaceState(history.state, '', url);
+    time.value = chosen ?? mskClock(Date.now() / 1000);
+    updateRoute();
+    if (detail !== undefined) {
+      scrollToSelection();
+    }
+  }
+
+  attachTheme(theme);
+  attachSearch({
+    input: search,
+    panel: document.querySelector<HTMLElement>('#found')!,
+    status: document.querySelector<HTMLElement>('#found-n')!,
+    names: new Map(channels.map((channel) => [channel.slug, channel.name])),
+    hues: new Map(channels.map((channel) => [channel.slug, channel.root.style.getPropertyValue('--h')])),
+  });
+
+  time.disabled = eveningButton.disabled = favouritesButton.disabled = search.disabled = false;
+  for (const channel of channels) {
+    channel.star.disabled = false;
+    channel.star.addEventListener('click', () => {
+      favourites = toggleFavourite(favourites, channel.slug);
+      writeFavourites(favourites);
+      reorder();
+      refresh();
+      (channel.root.hidden ? favouritesButton : channel.star).focus({ preventScroll: true });
+    });
+  }
+  reorder();
+  document.querySelector('#fav-order')?.remove();
+  nowButton.addEventListener('click', () => setTime(null));
+  eveningButton.addEventListener('click', () => setTime(EVENING));
+  time.addEventListener('change', () => {
+    if (isClock(time.value)) {
+      setTime(time.value);
     }
   });
-  return key;
-}
-
-function applyStars(columns: readonly Column[], favourites: readonly string[]): void {
-  for (const column of columns) {
-    if (column.star === undefined) {
-      continue;
-    }
-    const on = favourites.includes(column.slug);
-    column.star.setAttribute('aria-pressed', String(on));
-    column.star.textContent = on ? '★' : '☆';
-    column.star.setAttribute(
-      'aria-label',
-      on ? `${column.name} — убрать из избранного` : `${column.name} — в избранное`,
-    );
-  }
-}
-
-/**
- * Puts a favourites list on screen for real: DOM order and stars.
- *
- * This is also what retires the boot script's provisional CSS `order`. Both
- * produce the same picture, so swapping one for the other moves nothing — but
- * only this one leaves the reading order and the tab order matching what is
- * actually on screen. Running it at start-up is not redundant with boot; it is
- * the second half of the same manoeuvre.
- *
- * Columns are moved into place rather than re-appended wholesale. Reinserting a
- * node blurs it, so appending all twenty would drop focus on every star press
- * and, worse, on the very first run — when nothing has changed at all. This
- * walks the two orders together and touches only the columns that actually
- * differ, which for a visitor who has starred nothing is none of them.
- */
-function syncFavourites(guide: HTMLElement, columns: readonly Column[], favourites: readonly string[]): void {
-  let cursor = guide.firstElementChild;
-  for (const column of favouritesFirst(columns, favourites)) {
-    if (column.root === cursor) {
-      cursor = cursor.nextElementSibling;
+  favouritesButton.addEventListener('click', () => {
+    const url = new URL(location.href);
+    if (url.searchParams.has('view') && detail === undefined) {
+      url.searchParams.delete('view');
     } else {
-      guide.insertBefore(column.root, cursor);
+      url.searchParams.set('view', 'favourites');
     }
+    url.searchParams.delete('q');
+    url.hash = '';
+    history.replaceState(null, '', url);
+    updateRoute();
+    window.scrollTo(0, 0);
+  });
+
+  search.addEventListener('input', () => {
+    if (detail !== undefined) {
+      return;
+    }
+    const url = new URL(location.href);
+    const query = search.value.trim().slice(0, 100);
+    if (query === '') {
+      url.searchParams.delete('q');
+    } else {
+      url.searchParams.set('q', query);
+    }
+    if (url.href !== location.href) {
+      history.replaceState(history.state, '', url);
+    }
+  });
+  document.addEventListener('keydown', (event) => {
+    if (
+      detail === undefined &&
+      event.key === '/' &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.defaultPrevented &&
+      !(event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable]'))
+    ) {
+      event.preventDefault();
+      search.focus();
+    }
+  });
+
+  document.addEventListener('click', (event) => {
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    ) {
+      return;
+    }
+    const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href]') : null;
+    if (link === null || !link.matches('.channel a, #feature-link, .hit, #back')) {
+      return;
+    }
+    const url = new URL(link.href);
+    if (link === back) {
+      event.preventDefault();
+      if (history.state?.fromGuide === true) {
+        history.back();
+      } else {
+        const overview = new URL(location.href);
+        overview.hash = '';
+        history.replaceState(null, '', overview);
+        updateRoute();
+        title.focus();
+      }
+      return;
+    }
+    if (url.pathname !== location.pathname && url.pathname !== `/day/${day}`) {
+      return;
+    }
+    event.preventDefault();
+    const destination = new URL(location.href);
+    destination.searchParams.delete('q');
+    const currentChannel = link.closest<HTMLElement>('.p[data-on]')?.closest<HTMLElement>('[data-ch]');
+    destination.hash =
+      detail === undefined && currentChannel !== null && currentChannel !== undefined ? currentChannel.id : url.hash;
+    if (detail === undefined) {
+      history.scrollRestoration = 'manual';
+      history.replaceState({ overview: true, y: window.scrollY, focus: link.closest('[data-ch]')?.id ?? link.id }, '');
+      history.pushState({ fromGuide: true }, '', destination);
+    } else {
+      history.replaceState(history.state, '', destination);
+    }
+    updateRoute();
+    title.focus({ preventScroll: true });
+    scrollToSelection();
+  });
+
+  window.addEventListener('popstate', () => {
+    updateRoute();
+    if (history.state?.overview === true) {
+      window.scrollTo(0, history.state.y);
+      const focus =
+        channelBySlug.get(history.state.focus)?.link ?? document.getElementById(history.state.focus) ?? search;
+      focus.focus({ preventScroll: true });
+    } else if (detail !== undefined) {
+      title.focus({ preventScroll: true });
+      scrollToSelection();
+    }
+  });
+
+  if (day === mskDay(Date.now() / 1000) && location.pathname !== '/') {
+    history.replaceState(history.state, '', `/${location.search}${location.hash}`);
   }
+  updateRoute();
+  if (detail !== undefined) {
+    scrollToSelection();
+  } else if (history.state?.overview === true) {
+    window.scrollTo(0, history.state.y);
+  }
+  requestAnimationFrame(() => {
+    const tab = dates.find((date) => date.dataset.day === day);
+    const nav = tab?.parentElement;
+    if (tab !== undefined && nav !== null && nav !== undefined && nav.scrollWidth > nav.clientWidth) {
+      nav.scrollLeft = tab.offsetLeft - nav.offsetLeft;
+    }
+  });
 
-  // The order rules were only ever scaffolding for the first paint, and they
-  // are exactly what makes the tab order disagree with the screen.
-  document.getElementById('fav-order')?.remove();
-
-  applyStars(columns, favourites);
-}
-
-/**
- * A minute tick aligned to the wall clock.
- *
- * `setInterval(fn, 60000)` drifts: after an hour the "ещё 25 мин" label
- * updates at an arbitrary offset from the minute it is displaying. Scheduling
- * to the next real minute costs nothing and fixes it. A hidden tab does no
- * work at all and catches up the moment it is looked at again.
- */
-function startTicker(run: () => void): void {
-  const schedule = (): void => {
+  function tick(): void {
     setTimeout(
       () => {
         if (document.visibilityState === 'visible') {
-          run();
+          refresh();
         }
-        schedule();
+        tick();
       },
       60_000 - (Date.now() % 60_000),
     );
-  };
+  }
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
-      run();
+      refresh();
     }
   });
-  schedule();
+  tick();
 }
 
-/**
- * Makes `/` the address of today, wherever the visitor came in from.
- *
- * The dated routes are worth keeping: a day page is a separately cached,
- * separately compressed document, the day tabs are ordinary links, and a search
- * result has to be able to point at one particular broadcast on one particular
- * day. What they are bad at is being bookmarked. Someone who lands on `/`,
- * clicks through to Thursday and then saves the page keeps Thursday for ever,
- * and the site they wanted a shortcut to shows a date further in the past every
- * morning.
- *
- * So today gets one address instead of two. Only the browser can do this, and
- * only after the page has arrived: pages are rebuilt twice a day and one of
- * those builds is still being served after midnight, so at render time the
- * server genuinely does not know which of its tabs is today.
- *
- * Two edits, both cheap:
- *
- *   - the tab for today points at `/` rather than at its own date, so clicking
- *     it leaves the address bar on the durable URL;
- *   - if the day already on screen is today and the address bar says otherwise,
- *     it is rewritten in place. No navigation, no request, no reload — the bytes
- *     at `/day/<today>` and at `/` are the same document.
- *
- * With scripting off nothing happens and every link is still a working dated
- * one, which is why the server renders those and not this.
- */
-function pinTodayToRoot(day: string): void {
-  const today = mskDay(Math.floor(Date.now() / 1000));
-
-  const tab = document.querySelector<HTMLAnchorElement>(`.days a[href="/day/${today}"]`);
-  if (tab !== null) {
-    tab.href = '/';
-  }
-
-  if (day === today && location.pathname !== '/') {
-    // `replaceState`, not `pushState`: this is the same page under its better
-    // name, not somewhere the back button should have to visit.
-    history.replaceState(null, '', `/${location.hash}`);
-  }
-}
-
-function start(guide: HTMLElement, header: HTMLElement, day: string): void {
-  const columns = readColumns(guide);
-  const dayStart = mskDayStartUtc(day);
-  const dayEnd = dayStart + 86_400;
-  const primeFrom = dayStart + 18 * 3600;
-
-  const strip = document.getElementById('live');
-  const track = strip?.querySelector('.live-track') ?? undefined;
-  const clock = document.getElementById('clock');
-  const found = document.getElementById('found');
-  const foundStatus = document.getElementById('found-n');
-  const search = document.getElementById('q') as HTMLInputElement | null;
-
-  let favourites = currentFavourites();
-  let stripKey = '';
-
-  // Unfolding first: the row a result points at is almost always outside the
-  // five the column arrived collapsed to, and scrolling to a `display:none`
-  // row does nothing at all — which reads as a broken link.
-  const expand = (column: Column, index: number): void => {
-    if (column.unfold !== undefined) {
-      column.unfold.checked = true;
-    }
-    column.rows[index]?.scrollIntoView({ block: 'center' });
-  };
-
-  /**
-   * Takes the visitor to the programme a search result points at.
-   *
-   * The fragment carries the channel as well as the instant, and it has to:
-   * on a normal day nine hundred-odd (day, start) pairs are shared by two to
-   * thirteen channels, so a bare timestamp would land on whichever column came
-   * first in broadcast order — a different programme, silently.
-   */
-  const goToHash = (): void => {
-    const match = /^#([a-z0-9]+)-(\d+)$/.exec(location.hash);
-    if (match === null) {
-      return;
-    }
-    const column = columns.find((each) => each.slug === match[1]);
-    const index = column?.spans.findIndex((span) => span.startUtc === Number(match[2])) ?? -1;
-    if (column !== undefined && index !== -1) {
-      // The result panel covers the guide, and following a result means the
-      // visitor is done searching.
-      if (search !== null && search.value !== '') {
-        search.value = '';
-        search.dispatchEvent(new Event('input'));
-      }
-      expand(column, index);
-    }
-  };
-
-  const refresh = (): void => {
-    const now = Math.floor(Date.now() / 1000);
-    const today = now >= dayStart && now < dayEnd;
-
-    if (clock !== null) {
-      clock.hidden = !today;
-      if (today) {
-        clock.textContent = `Сейчас ${mskClock(now)} · МСК`;
-      }
-    }
-
-    for (const column of columns) {
-      updateColumn(column, now, primeFrom, today);
-    }
-
-    if (track !== undefined) {
-      // Emptied rather than skipped when the day is not today. A page left open
-      // across midnight would otherwise keep yesterday's cards on screen for
-      // ever, since nothing else clears them.
-      const entries = today ? liveNow(columns, favourites, now) : [];
-      stripKey = updateStrip(track, entries, now, stripKey, (entry) => expand(entry.column, entry.live));
-    }
-  };
-
-  /**
-   * Shows five more of this column, further down the evening.
-   *
-   * It widens the window the server folded rather than revealing a slice of its
-   * own, because the window is recomputed on every minute tick: rows held open
-   * by anything else would be folded away again within sixty seconds.
-   *
-   * Forwards only — `extendedWindow` pins the top of the window — so this never
-   * uncovers programmes that have already been on. When there is nothing left
-   * below, `updateColumn` marks the column `data-end` and the stylesheet takes
-   * the button away; the earlier rows stay behind «…», which is the control
-   * that means "all of it".
-   */
-  const revealMore = (column: Column): void => {
-    column.extra += WINDOW_SIZE;
-    refresh();
-  };
-
-  const commit = (next: readonly string[]): void => {
-    favourites = next;
-    writeFavourites(next);
-    syncFavourites(guide, columns, next);
-    // The strip is ordered by favourites too, so the same list it was built
-    // from has just changed underneath it.
-    stripKey = '';
-    refresh();
-  };
-
-  /**
-   * Column headers stick under the page header, so they need its height — and
-   * it is not a constant: the bar wraps differently by width and by the
-   * visitor's text size. Measured on every resize, written to the one custom
-   * property the stylesheet reads.
-   */
-  new ResizeObserver(() => {
-    // Zero unless the page header is actually sticky — below the breakpoint it
-    // scrolls away, and a channel heading that stops 190px down the screen
-    // would look like a bug.
-    const sticky = getComputedStyle(header).position === 'sticky';
-    document.documentElement.style.setProperty('--head-top', sticky ? `${header.offsetHeight}px` : '0px');
-  }).observe(header);
-
-  // Rendered disabled so they hold their space from the first paint without
-  // pretending to work: if this module never arrives, a visitor gets a control
-  // that is visibly unavailable rather than one that silently does nothing.
-  if (search !== null && found !== null && foundStatus !== null) {
-    search.disabled = false;
-    attachSearch({
-      input: search,
-      panel: found,
-      status: foundStatus,
-      names: new Map(columns.map((column) => [column.slug, column.name])),
-      hues: new Map(columns.map((column) => [column.slug, column.hue])),
-    });
-  }
-
-  // The star in each column header is the whole of channel management: it is
-  // in the guide the visitor is already reading, it needs no dialog to open and
-  // nothing to close, and with scripting off it is simply absent rather than
-  // present and dead.
-  for (const column of columns) {
-    if (column.next !== undefined) {
-      // Rendered disabled so it holds its space without pretending to work.
-      column.next.disabled = false;
-      column.next.addEventListener('click', () => {
-        const hadFocus = document.activeElement === column.next;
-        revealMore(column);
-        // The press that reaches the end of the day is also the press that
-        // takes the button away, and focus does not survive `display: none`.
-        // The checkbox is visually hidden but focusable and its label draws the
-        // ring, so a keyboard visitor lands on «…» rather than back at the top
-        // of the page.
-        if (hadFocus && column.next?.offsetParent === null) {
-          column.unfold?.focus();
-        }
-      });
-    }
-
-    column.unfold?.addEventListener('change', () => {
-      // Collapsing has to actually collapse. The extra rows were a request for
-      // more of this column, and «Свернуть» withdraws it — without this the
-      // window stays as wide as it was grown and the column visibly refuses to
-      // fold. A programmatic tick (a search result, a card in the strip) fires
-      // no `change`, so following a link never resets anything.
-      if (column.unfold?.checked === false) {
-        column.extra = 0;
-        refresh();
-      }
-    });
-
-    const star = column.star;
-    if (star === undefined) {
-      continue;
-    }
-    star.disabled = false;
-    star.addEventListener('click', () => {
-      // Starring moves the column, and moving a node takes it out of the
-      // document, which blurs it — a keyboard visitor would be silently
-      // returned to the top of the page. The button itself survives the move,
-      // so putting focus back is exact rather than approximate.
-      const hadFocus = document.activeElement === star;
-      commit(toggleFavourite(favourites, column.slug));
-      if (hadFocus) {
-        star.focus();
-      }
-    });
-  }
-
-  // Every write first, then every read. `scrollIntoView` forces a synchronous
-  // layout, so performing it between the column moves and the minute's worth of
-  // row attributes made the browser lay the guide out twice — measured at 53 ms
-  // of forced reflow on the mobile profile, all of it thrown away by the writes
-  // that came after it.
-  syncFavourites(guide, columns, favourites);
-  refresh();
-  pinTodayToRoot(day);
-
-  // The day strip is a horizontal scroller that starts at the left, so on a
-  // phone the day you are actually looking at can sit hundreds of pixels off
-  // screen with no scrollbar to hint at it. `block: 'nearest'` keeps this
-  // inside the strip rather than scrolling the page. Reading it here, after the
-  // columns have been moved, is also the only point at which the answer is the
-  // final one.
-  document.querySelector('.days a[aria-current]')?.scrollIntoView({ inline: 'center', block: 'nearest' });
-
-  goToHash();
-  // A result for the day already on screen is a same-document navigation, so
-  // nothing reloads and nothing else would ever notice it.
-  window.addEventListener('hashchange', goToHash);
-
-  startTicker(refresh);
-}
-
-const guide = document.querySelector<HTMLElement>('.guide');
-const header = document.querySelector<HTMLElement>('header');
+const guide = document.querySelector<HTMLElement>('#guide');
 const day = document.body.dataset.day;
-
-if (guide !== null && header !== null && day !== undefined) {
-  start(guide, header, day);
+if (guide !== null && day !== undefined) {
+  start(guide, day);
 }

@@ -68,3 +68,12 @@ export function mskClock(unixSeconds: number): string {
   const minutes = String(shifted.getUTCMinutes()).padStart(2, '0');
   return `${hours}:${minutes}`;
 }
+
+export function mskTimeOnDay(day: string, clock: string): number {
+  const [hours, minutes] = clock.split(':').map(Number);
+  return mskDayStartUtc(day) + hours! * 3600 + minutes! * 60;
+}
+
+export function isClock(value: string | null): value is string {
+  return value !== null && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
+}

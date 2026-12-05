@@ -46,3 +46,13 @@ export function plural(count: number, one: string, few: string, many: string): s
   }
   return mod10 >= 2 && mod10 <= 4 ? few : many;
 }
+
+export function durationLabel(seconds: number): string {
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) {
+    return `${minutes} мин`;
+  }
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest === 0 ? `${hours} ч` : `${hours} ч ${rest} мин`;
+}

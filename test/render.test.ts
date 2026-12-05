@@ -3,9 +3,9 @@ import { describe, expect, test } from 'bun:test';
 import { todayTabCss } from '../src/client/day-tabs.ts';
 import { CHANNELS, DEFAULT_FAVOURITES, sourceIndex } from '../src/config/channels.ts';
 import { SOURCE_NAMES } from '../src/config/sources.ts';
-import { WINDOW_SIZE } from '../src/lib/schedule.ts';
+import { durationLabel } from '../src/lib/labels.ts';
 import { mskDayStartUtc } from '../src/lib/time.ts';
-import { durationLabel, escapeHtml, renderDayPage } from '../src/render/page.ts';
+import { escapeHtml, renderDayPage } from '../src/render/page.ts';
 
 import type { DayPageInput } from '../src/render/page.ts';
 import type { Programme } from '../src/lib/types.ts';
@@ -32,22 +32,12 @@ function page(programmes: readonly Programme[], overrides: Partial<DayPageInput>
   });
 }
 
-/** The opening tag of the first channel's column, where its own attributes live. */
-function columnTag(html: string): string {
-  const match = new RegExp(`<section class="col" data-ch="${SLUG}"[^>]*>`).exec(html);
-  if (match === null) {
-    throw new Error(`no column found for ${SLUG}`);
-  }
-  return match[0];
-}
-
-/** The `<li>` for the row starting at `startUtc`, so its attributes can be inspected. */
 function rowFor(html: string, startUtc: number): string {
-  const match = new RegExp(`<li class="p" data-s="${startUtc}"[^>]*>`).exec(html);
-  if (match === null) {
-    throw new Error(`no row found for data-s="${startUtc}"`);
+  const row = new RegExp(`<li class="p" id="${SLUG}-${startUtc}"[^>]*>`).exec(html)?.[0];
+  if (row === undefined) {
+    throw new Error(`no row found for ${startUtc}`);
   }
-  return match[0];
+  return row;
 }
 
 describe('escapeHtml', () => {
@@ -84,158 +74,60 @@ describe('renderDayPage', () => {
   test('gives every configured channel a column, even with no programmes that day', () => {
     const html = page([prog(SLUG, 1000, 2000, 'Что-то')]);
 
-    expect((html.match(/class="col"/g) ?? []).length).toBe(CHANNELS.length);
+    expect((html.match(/class="channel"/g) ?? []).length).toBe(CHANNELS.length);
     for (const channel of CHANNELS.slice(1)) {
       expect(html).toContain(`data-ch="${channel.slug}"`);
     }
     expect(html).toContain('Нет данных за этот день');
   });
 
-  test('round-trips start and duration through data-s and data-d', () => {
-    const start = mskDayStartUtc(DAY) + 10 * 3600; // 10:00 MSK
-    const stop = start + 25 * 60; // 25-minute programme
-    const html = page([prog(SLUG, start, stop, 'Утренняя передача')]);
+  test('keeps the exact start and duration and renders a deep-link target', () => {
+    const start = mskDayStartUtc(DAY) + 10 * 3600;
+    const html = page([prog(SLUG, start, start + 1505, 'Утренняя передача')]);
 
-    expect(html).toContain(`data-s="${start}"`);
-    expect(html).toContain('data-d="25"');
+    expect(rowFor(html, start)).toContain('data-d="1505"');
+    expect(html).toContain('<a>Утренняя передача</a>');
   });
 
-  test('collapses a long column around the start of prime time', () => {
-    // The server has no clock — one document is cached for everybody — so it
-    // folds around 18:00 and marks exactly the rows it kept. Getting this wrong
-    // does not throw: it silently shows the visitor ten past midnight.
-    const dayStart = mskDayStartUtc(DAY);
+  test('marks the evening slice while retaining the complete day in the document', () => {
+    const start = mskDayStartUtc(DAY);
     const hourly = Array.from({ length: 24 }, (_, hour) =>
-      prog(SLUG, dayStart + hour * 3600, dayStart + (hour + 1) * 3600, `Час ${hour}`),
+      prog(SLUG, start + hour * 3600, start + (hour + 1) * 3600, `Час ${hour}`),
     );
-
     const html = page(hourly);
 
-    expect(html).toContain('data-window');
-    expect((html.match(/ data-near/g) ?? []).length).toBe(WINDOW_SIZE);
-    expect(rowFor(html, dayStart + 18 * 3600)).toContain(' data-near');
-    expect(rowFor(html, dayStart + 22 * 3600)).toContain(' data-near');
-    expect(rowFor(html, dayStart + 17 * 3600)).not.toContain(' data-near');
-    expect(rowFor(html, dayStart + 23 * 3600)).not.toContain(' data-near');
+    expect(rowFor(html, start + 20 * 3600)).toContain(' data-on');
+    expect(rowFor(html, start + 21 * 3600)).toContain(' data-next');
+    expect(rowFor(html, start + 19 * 3600)).not.toMatch(/data-(on|next)/);
+    expect(html.match(/<li class="p"/g)).toHaveLength(24);
   });
 
-  test('runs the window past midnight when the day has run out', () => {
-    // The rows of the next day are ordinary rows, marked the same way as any
-    // other. That is what keeps a column five rows tall at 23:50: the window
-    // carries on into tomorrow instead of backing up into an afternoon that has
-    // already been on.
-    const dayStart = mskDayStartUtc(DAY);
-    const dayEnd = dayStart + 86_400;
-    // A day that stops at 20:00, so the prime-time anchor is near its end.
-    const own = Array.from({ length: 8 }, (_, index) =>
-      prog(SLUG, dayStart + (12 + index) * 3600, dayStart + (13 + index) * 3600, `Час ${12 + index}`),
-    );
-    const tail = Array.from({ length: 4 }, (_, index) =>
-      prog(SLUG, dayEnd + 600 + index * 3600, dayEnd + 600 + (index + 1) * 3600, `Ночь ${index}`, NEXT),
-    );
-
-    const html = page([...own, ...tail]);
-
-    expect(html).not.toContain('data-tail');
-    expect((html.match(/ data-near/g) ?? []).length).toBe(WINDOW_SIZE);
-    // 18:00 and 19:00 of this day, then three rows of the next one.
-    expect(rowFor(html, dayStart + 18 * 3600)).toContain(' data-near');
-    expect(rowFor(html, dayEnd + 600)).toContain(' data-near');
-    expect(rowFor(html, dayEnd + 600 + 2 * 3600)).toContain(' data-near');
-    // And nothing from before the anchor, which is the half of it that matters.
-    expect(rowFor(html, dayStart + 17 * 3600)).not.toContain(' data-near');
-    expect(html).toContain('<time>00:10</time>');
-  });
-
-  test('counts only this day, however many rows the column shows', () => {
-    // The tail is listed, searched and linked under tomorrow. Counting it here
-    // would make the column claim передач it does not have, and the count is
-    // also the number in «Показать все».
-    const dayStart = mskDayStartUtc(DAY);
-    const dayEnd = dayStart + 86_400;
+  test('links the next broadcast after midnight to its own day', () => {
+    const start = mskDayStartUtc(DAY);
+    const night = start + 86_400;
     const html = page([
-      prog(SLUG, dayStart + 12 * 3600, dayStart + 13 * 3600, 'Полдень'),
-      prog(SLUG, dayEnd + 600, dayEnd + 3600, 'Подкаст', NEXT),
+      prog(SLUG, start + 19 * 3600, night, 'Вечер'),
+      prog(SLUG, night, night + 3600, 'Ночной эфир', NEXT),
     ]);
 
-    expect(html).toContain('>1<span class="vh"> передача</span>');
-    expect(html).toContain('Показать все (1)');
+    expect(rowFor(html, night)).toContain(' data-next data-tail');
+    expect(html).toContain(`href="/day/${NEXT}#${SLUG}-${night}"`);
   });
 
-  test('says nothing about tomorrow in a column with no rows of its own', () => {
-    // Tomorrow's small hours listed under «нет данных за этот день» reads as a
-    // bug rather than as a courtesy.
-    const dayEnd = mskDayStartUtc(DAY) + 86_400;
-    const html = page([prog(SLUG, dayEnd + 600, dayEnd + 3600, 'Подкаст', NEXT)]);
+  test('shows an empty channel when only tomorrow has data', () => {
+    const tomorrow = mskDayStartUtc(NEXT);
+    const html = page([prog(SLUG, tomorrow, tomorrow + 3600, 'Подкаст', NEXT)]);
 
     expect(html).toContain('Нет данных за этот день');
     expect(html).not.toContain('Подкаст');
   });
 
-  test('offers «ещё» and «все» as separate controls, and only the second works unaided', () => {
-    // The split is about failure, not taste: the button needs the bundle, the
-    // checkbox does not. A hashed asset 404s for the five minutes a cached page
-    // outlives a deploy, and that must not leave someone stuck at five rows.
-    const dayStart = mskDayStartUtc(DAY);
-    const hourly = Array.from({ length: 24 }, (_, hour) =>
-      prog(SLUG, dayStart + hour * 3600, dayStart + (hour + 1) * 3600, `Час ${hour}`),
-    );
-
-    const html = page(hourly);
-
-    expect(html).toContain(`<button type="button" class="next" disabled>Ещё ${WINDOW_SIZE}</button>`);
-    expect(html).toContain(`<input type="checkbox" id="all-${SLUG}" class="vh unfold">`);
-    // The icon is hidden from the accessible name, so the label still reads as
-    // a sentence to a screen reader.
-    expect(html).toContain('<span class="open" aria-hidden="true">…</span>');
-    expect(html).toContain('<span class="open vh">Показать все (24)</span>');
-  });
-
-  test('marks the column whose window already reaches the end of the day', () => {
-    // «Ещё» goes forwards only, so on such a column it has nothing to offer and
-    // the stylesheet hides it. Decided here as well as in the browser: a control
-    // that disappears after the first paint is movement, and this page is built
-    // not to move.
-    const dayStart = mskDayStartUtc(DAY);
-    // Seven hourly rows from 14:00, so the prime-time anchor is the 18:00 one
-    // and the five-row window runs out at the last row of the day.
-    const afternoon = Array.from({ length: 7 }, (_, index) =>
-      prog(SLUG, dayStart + (14 + index) * 3600, dayStart + (15 + index) * 3600, `Час ${14 + index}`),
-    );
-    const wholeDay = Array.from({ length: 24 }, (_, hour) =>
-      prog(SLUG, dayStart + hour * 3600, dayStart + (hour + 1) * 3600, `Час ${hour}`),
-    );
-
-    // On the section tag, not anywhere in the document: the stylesheet is
-    // inlined and mentions the attribute in a rule of its own.
-    expect(columnTag(page(afternoon))).toContain(' data-end');
-    // A full day has rows below the window, so the button belongs there.
-    expect(columnTag(page(wholeDay))).toContain(' data-window');
-    expect(columnTag(page(wholeDay))).not.toContain(' data-end');
-  });
-
-  test('gives every day tab both labels, and the day it needs to match on', () => {
-    // The server cannot know which tab is today: pages are rebuilt twice a day
-    // and one build outlives midnight. So both labels ship and the boot script
-    // reveals one, keyed on `data-day` — not on the href, which the client
-    // rewrites to `/` for today.
-    const html = renderDayPage({
-      day: DAY,
-      days: [DAY, NEXT],
-      programmes: [],
-      updatedUtc: 1000,
-      source: 'epg.one',
-      staleNote: undefined,
-    });
-
+  test('gives the date tab a readable date and both relative labels', () => {
+    const html = page([], { days: [DAY, NEXT] });
     expect(html).toContain(
-      `<a href="/day/${NEXT}" data-day="${NEXT}"><span class="date">чт 27 авг</span><span class="now">Сегодня</span></a>`,
+      `<a href="/day/${NEXT}" data-day="${NEXT}"><span class="now">Сегодня · </span><span class="tomorrow">Завтра · </span>27 авг</a>`,
     );
-    expect(todayTabCss(NEXT)).toContain(`.days a[data-day="${NEXT}"]`);
-    // The rule and the markup have to agree on both class names; nothing else
-    // would notice if one of them were renamed.
-    expect(todayTabCss(NEXT)).toContain('.date{display:none}');
-    expect(todayTabCss(NEXT)).toContain('.now{display:inline}');
+    expect(todayTabCss(NEXT)).toContain(`.days a[data-day="${NEXT}"] .now{display:inline}`);
   });
 
   test('renders a programme carried over from the previous day at the top of the column', () => {
@@ -247,23 +139,18 @@ describe('renderDayPage', () => {
     const carried = prog(SLUG, dayStart - 20 * 60, dayStart + 75 * 60, 'Ночной эфир', '2026-08-25');
     const html = page([carried, prog(SLUG, dayStart + 75 * 60, dayStart + 2 * 3600, 'Утро')]);
 
-    expect(html).toContain(`data-s="${carried.startUtc}"`);
+    expect(rowFor(html, carried.startUtc)).toContain(`id="${SLUG}-${carried.startUtc}"`);
     expect(html).toContain('Ночной эфир');
     // 23:40 of the previous evening, rendered as the clock reads, not as 00:00.
     expect(html).toContain('<time>23:40</time>');
   });
 
-  test('offers no control that hides a channel or a row', () => {
-    // Every channel is on the page and stays there; the only filtering left is
-    // the per-column unfold, which CSS owns. A stray prime-time checkbox or
-    // channel dialog surviving a refactor would put back a state in which the
-    // visitor sees less than the whole guide with no obvious way out.
-    const html = page([prog(SLUG, 1000, 2000, 'Что-то')]);
-
-    expect(html).not.toContain('id="prime"');
-    expect(html).not.toContain('data-prime');
-    expect(html).not.toContain('id="pick"');
-    expect(html).not.toContain('<dialog');
+  test('renders a system theme option first and includes both manual overrides', () => {
+    const html = page([]);
+    expect(html).toContain('<meta name="color-scheme" content="light dark">');
+    expect(html).toContain(
+      '<option value="system">Системная тема</option><option value="light">Светлая тема</option><option value="dark">Тёмная тема</option>',
+    );
   });
 
   test('gives every column a star, and starts them all unpressed', () => {
@@ -276,7 +163,7 @@ describe('renderDayPage', () => {
     // The server cannot know who is reading, so the markup is neutral and the
     // boot script settles it. Rendering any star pressed would be a lie for
     // every visitor but one.
-    expect((html.match(/aria-pressed="false"/g) ?? []).length).toBe(CHANNELS.length);
+    expect((html.match(/class="star" disabled aria-pressed="false"/g) ?? []).length).toBe(CHANNELS.length);
   });
 
   test('carries a canonical link the boot script can read the day out of', () => {
@@ -293,7 +180,7 @@ describe('renderDayPage', () => {
     // Both were previously invented by the renderer: the source was hardcoded to
     // the primary, the time was whenever the page cache happened to be built.
     expect(page([], { updatedUtc: mskDayStartUtc(DAY) + 9 * 3600 + 14 * 60, source: 'iptvx.one' })).toContain(
-      'Обновлено 09:14 МСК, источник iptvx.one',
+      'Обновлено 09:14 МСК · источник iptvx.one',
     );
   });
 
@@ -309,7 +196,7 @@ describe('renderDayPage', () => {
   test('shows a banner when the guide came from the fallback feed', () => {
     const html = page([], { staleNote: 'Данные из резервного источника iptvx.one' });
 
-    expect(html).toContain('<div class="stale">Данные из резервного источника iptvx.one</div>');
+    expect(html).toContain('<p class="stale">Данные из резервного источника iptvx.one</p>');
   });
 });
 

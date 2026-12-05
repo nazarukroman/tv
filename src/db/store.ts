@@ -228,15 +228,7 @@ export function finishRun(db: Database, id: number, nowUtc: number, outcome: Fin
  * page, so no row was marked live and the «Сейчас в эфире» strip had nothing to
  * show, every night, for the first stretch of the day.
  *
- * And the first `TAIL_SIZE` rows of the next day come with it too, because at
- * 23:30 those are the only rows anyone is reading and they would otherwise be
- * one navigation away.
- *
- * Both keep their own `day`, which is what lets the renderer and the search
- * index tell them apart from a row of this day: they are shown here, but they
- * are listed and linked under the day they belong to. That is also why the tail
- * is not a third query's worth of special cases downstream — `day` already says
- * everything about it.
+ * Also includes the first programme after midnight for the next slot in the guide.
  */
 export function programmesForDay(db: Database, day: string): Programme[] {
   const dayStart = mskDayStartUtc(day);

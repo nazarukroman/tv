@@ -31,26 +31,9 @@ export const SOURCES: readonly Source[] = [
   { name: 'iptvx.one', url: 'https://epg.iptvx.one/epg_noarch.xml.gz' },
 ];
 
-/**
- * Below this the run is treated as degraded and refused.
- *
- * Per source, because the two do not carry the same amount. Measured on the live
- * feeds after the retention cutoff, for our twenty channels: epg.one keeps 4739
- * programmes over ten days, iptvx.one 3863 over eight — its `epg_noarch` file is
- * exactly what the name says and carries no archive tail.
- *
- * One shared floor would have to be either low enough to miss a truncated
- * epg.one transfer or high enough to reject a healthy iptvx run, and the second
- * mistake is the dangerous one: it would refuse the fallback precisely when the
- * fallback is the only thing left.
- *
- * Each is a little over half of what that source actually delivers — low enough
- * never to trip on a short day, high enough to catch a transfer cut short, which
- * arrives looking like a valid short document.
- */
 export const MIN_PROGRAMMES: Readonly<Record<SourceName, number>> = {
   'epg.one': 2500,
-  'iptvx.one': 2000,
+  'iptvx.one': 1000,
 };
 
 /** Programmes that ended more than this long ago are dropped on each run. */

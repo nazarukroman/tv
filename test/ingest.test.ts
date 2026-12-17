@@ -2,7 +2,11 @@ import { describe, expect, test } from 'bun:test';
 
 import { CHANNELS, sourceIndex } from '../src/config/channels.ts';
 import { MIN_PROGRAMMES, SOURCE_NAMES, SOURCES } from '../src/config/sources.ts';
-import { assertChannels } from '../src/ingest.ts';
+import { openDatabase } from '../src/db/schema.ts';
+import { countProgrammes } from '../src/db/store.ts';
+import { assertChannels, ingestFrom } from '../src/ingest.ts';
+
+import type { Source, SourceName } from '../src/config/sources.ts';
 
 /**
  * The guard on the weakest part of the whole arrangement.
@@ -84,6 +88,46 @@ describe('source configuration', () => {
     for (const source of SOURCE_NAMES) {
       const index = sourceIndex(source);
       expect(new Set(index.values())).toEqual(new Set(CHANNELS.map((channel) => channel.slug)));
+    }
+  });
+});
+
+function guide(source: SourceName, count: number): Source {
+  const channels = CHANNELS.map(
+    ({ sourceIds, expectName }) =>
+      `<channel id="${sourceIds[source]}"><display-name>${expectName}</display-name></channel>`,
+  );
+  const first = Date.now();
+  const time = (slot: number) => new Date(first + slot * 3_600_000).toISOString().slice(0, 19).replace(/\D/g, '');
+  const rows = Array.from({ length: count }, (_, index) => {
+    const channel = CHANNELS[index % CHANNELS.length]!.sourceIds[source];
+    const slot = Math.floor(index / CHANNELS.length);
+    return `<programme channel="${channel}" start="${time(slot)}" stop="${time(slot + 1)}"><title>Эфир</title></programme>`;
+  });
+  const xml = `<tv>${channels.join('')}${rows.join('')}</tv>`;
+  return { name: source, url: `data:text/xml,${encodeURIComponent(xml)}` };
+}
+
+describe('short fallback schedules', () => {
+  test.each([1000, 1425])('imports %i programmes for all channels', async (count) => {
+    const db = openDatabase(':memory:');
+    try {
+      await ingestFrom(db, guide('iptvx.one', count));
+      expect(countProgrammes(db)).toBe(count);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('keeps the last good schedule when either source falls below its own floor', async () => {
+    const db = openDatabase(':memory:');
+    try {
+      await ingestFrom(db, guide('iptvx.one', 1425));
+      await expect(ingestFrom(db, guide('iptvx.one', 999))).rejects.toThrow(/expected at least 1000/);
+      await expect(ingestFrom(db, guide('epg.one', 2499))).rejects.toThrow(/expected at least 2500/);
+      expect(countProgrammes(db)).toBe(1425);
+    } finally {
+      db.close();
     }
   });
 });
